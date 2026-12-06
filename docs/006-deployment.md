@@ -188,6 +188,7 @@ Health entries are grouped by responsibility:
 | `assessment`, `launch`, `delivery`, `relay`, `notice`, `reply` | Stored work described in [003 Execution](003-execution.md); delivery counts waiting work, while reply covers Channel messages |
 | `worker` | Executor Session event handling; appears after its first failure |
 | `github`, `feishu`, `history` | Source polling, events and history recovery |
+| `github-harvest` | The GitHub Source's harvest of ready Issues |
 | `sync:<source id>` | Allowed-list synchronization |
 
 A refusal has a status and `error`, its English text:
@@ -199,7 +200,7 @@ A refusal has a status and `error`, its English text:
 
 The blocks:
 
-- `source:github`, `source:feishu`: `{"enabled": true, "config": {…}}`. GitHub's config has `repositories` as an array of `owner/name` (a stored `repository` string is read as a one-element list) and `cli`, and the switches `observeIssues`, `observePulls`, `observeComments` and `observeCi`, off by default, which receive every new Issue, new pull request and comment in the repositories and the default branches' CI; Feishu's has `cli`, `chats` as `[{"chatId": "oc_…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, and `otherChats` as `"none"` or `"mentions"`.
+- `source:github`, `source:feishu`: `{"enabled": true, "config": {…}}`. GitHub's config has `repositories` as an array of `owner/name` (a stored `repository` string is read as a one-element list) and `cli`, and the switches `observeIssues`, `observePulls`, `observeComments` and `observeCi`, off by default, which receive every new Issue, new pull request and comment in the repositories and the default branches' CI; and the harvest: `harvest` (off by default), `harvestMinutes` (15), `harvestLabel` (`ready`) and `harvestExclude` (`in-progress`, `blocked`, `needs-review`, `accepted`), see [Harvest](#harvest); Feishu's has `cli`, `chats` as `[{"chatId": "oc_…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, and `otherChats` as `"none"` or `"mentions"`.
 - `policy`: `{"rules": […], "sources": {"github": {"allowed": [{"id": "<login>"}], "bots": [{"id": "dependabot[bot]"}]}, "feishu": {"allowed": [{"id": "ou_…", "name": "…"}], "syncChat": "oc_…", "admission": {"oc_…": {"unlistedAddressed": "explicit"}}}}}`. `bots` lists the bots whose messages may become inferred candidates. An `admission` row is keyed by chat id, `other` or `direct` for Feishu, and by `issues`, `pulls`, `comments` or `ci` for GitHub; an unset cell takes its default (see [002 Authorization](002-authorization.md)).
 - `eval`: `mode`, `timeoutSeconds` and `model`.
 - `executor`: `model`, `maxWorkers`, `directory`, `prepare` and `blockedCommands`. The processing pause is a setting of its own, `paused`, which `POST executor/pause` sets.
@@ -225,6 +226,19 @@ The process environment that setup writes:
 - **git configuration** in `<stateDir>/worker-gitconfig`: replaces the operator's global and system git configuration. It selects the agent CLI as the github.com credential helper, rewrites GitHub SSH addresses to HTTPS and defines Git LFS filters. Personal git settings such as an HTTP proxy do not apply. No commit identity is set here, git never prompts for credentials, and `GH_TOKEN` and `GITHUB_TOKEN` are removed.
 
 A file in `worker-bin` or `worker-gitconfig` that dsh-superagent did not write stops setup. A Ticket directory inside a git repository whose own configuration adds credentials fails the Ticket.
+
+## Harvest
+
+With the GitHub Source's **Harvest Issues marked ready** switch on, the agent starts work that nobody mentions it for. Every `harvestMinutes` (15 by default, apart from the notification poll) it lists, for each listened repository, the open Issues that carry `harvestLabel` (`ready`), and skips:
+
+- pull requests, which GitHub's Issue listing includes;
+- Issues carrying any label of `harvestExclude` (`in-progress`, `blocked`, `needs-review`, `accepted` by default);
+- Issues with a live Ticket on their Thread, in any stage;
+- Issues whose ledger holds an unexpired Attempt lease: a `lease_until` later than now in a file under `records/issues/<n>/attempts/` of the default branch. No such file means no lease.
+
+Each remaining Issue gets one Trigger, as an explicit request in every accept mode, while a worker slot is free (`maxWorkers` minus running and queued workers, minus harvests still waiting for a decision); the rest wait for the next round. The Trigger's ID names the Issue and the number of times it became ready, so polling never starts an Issue twice within one `ready` episode, and an Issue that lost the label or gained an occupying one and became ready again starts a new episode with a new ID. No acknowledgement is posted, since no person asked; the worker labels the Issue `in-progress` when it claims it and reports on the Issue as for any other ticket. The harvest never merges, adds `accepted` or deploys. Its health is the `github-harvest` entry.
+
+Run one instance per repository list: two instances harvesting the same repository would both claim its ready Issues, since neither sees the other's Tickets.
 
 ## Try it
 

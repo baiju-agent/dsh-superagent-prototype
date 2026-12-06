@@ -5,6 +5,7 @@
 import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
+import type { HarvestState } from './sources/github-harvest.ts'
 import type { Retry } from './sources/github.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
@@ -50,6 +51,11 @@ export const KV = {
       (repository, stream) => `${repository}:${stream}`),
     branchCi: family<{ branch?: string; failures?: string[]; revision: number }, [repository: string]>('github-branch-ci:'),
     ci: family<{ fingerprint: string; revision: number }, [repository: string, number: number]>('github-ci:', (repository, number) => `${repository}#${number}`),
+    /**
+     * Harvest: per Issue, the generation of its current `ready` episode (how many times it became claimable, which its
+     * Trigger ID names), whether it was claimable at the last harvest, whether its Trigger was sent, and when.
+     */
+    harvest: family<HarvestState, [repository: string, number: number]>('github-harvest:', (repository, number) => `${repository}#${number}`),
   },
   /**
    * Feishu Source: known chats (`true` for direct messages); per-chat history cursor and active topics mapped from topic ID

@@ -64,6 +64,9 @@ export const IssueSchema = CommentSchema.extend({
   pull_request: z.looseObject({ url: z.string() }).nullish(),
 })
 export type GithubIssue = z.infer<typeof IssueSchema>
+/** An Issue as the harvest lists it, with the names of its labels. */
+export const LabeledIssueSchema = IssueSchema.extend({ labels: z.array(z.looseObject({ name: z.string() })).default([]) })
+export type LabeledIssue = z.infer<typeof LabeledIssueSchema>
 type Opened = Pick<GithubIssue, 'number' | 'title' | 'body' | 'user' | 'created_at' | 'html_url'>
 /**
  * True when GitHub reports the account as a regular user rather than a bot or GitHub App.
@@ -121,6 +124,17 @@ export function issueTrigger(issue: Opened, repository: string, agent: string): 
  */
 export function pullTrigger(pull: Opened, repository: string, agent: string): Trigger {
   return { ...issueTrigger(pull, repository, agent), meta: { repository, number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull' } }
+}
+/**
+ * Builds the Trigger by which the Source claims an Issue its repository marks ready, for the `generation`-th time the Issue
+ * became claimable. Its ID family is its own, so a stored Issue body never blocks it, and an Issue that became ready again
+ * gets a new ID. No person wrote it: it has no actor, is not a person's message and gets no acknowledgement.
+ */
+export function harvestTrigger(issue: Opened, repository: string, generation: number): Trigger {
+  return { id: key('github-harvest', repository, String(issue.number), String(generation)), source: SOURCE,
+    threads: threadOf({ repository, number: issue.number }), actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
+    text: `${issue.title}\n\n${issue.body ?? ''}`, channel: githubChannel(repository, issue.number, issue.html_url), url: issue.html_url,
+    meta: { repository, number: issue.number, isPr: false, kind: 'issue', harvest: true, generation } }
 }
 /** Builds a trigger for a default-branch CI transition; default-branch CI has no person to reply to, so it has no `channel`. */
 export function branchCiTrigger(repository: string, branch: string, sha: string, revision: number, summary: string, url: string): Trigger {

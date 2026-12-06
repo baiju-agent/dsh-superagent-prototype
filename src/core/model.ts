@@ -120,6 +120,11 @@ export type MandateBasis = Received & { sender?: string; rules?: string[] } & (
   | { via: 'listed'; addressed?: 'mention' | 'direct'; observation?: { mode?: AcceptMode }; authority?: string }
   /** A message of a bot on its Source's bot list: an inferred candidate at most, never an explicit request or a stop. */
   | { via: 'bot'; addressed?: 'mention' | 'direct'; observation: { mode: AcceptMode } }
+  /**
+   * The Source's own claim of work its repository marks ready, such as a GitHub Issue labeled `ready`: an explicit request
+   * of no person, valid while the Source listens and its harvest stays on.
+   */
+  | { via: 'harvest' }
 )
 
 /** Immutable authorization produced by an accept decision; execution is bounded by it and it never changes. */

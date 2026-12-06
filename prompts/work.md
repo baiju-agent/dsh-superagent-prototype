@@ -10,6 +10,7 @@ Decide every person's message on this ticket's own threads yourself: do a reques
 Retain the assignment’s original source trigger when work moves to GitHub.
 Immediately after creating or adopting a ticket PR, call orchestrator_report progress with pr_number and its actual URL to bind its thread; this is internal bookkeeping, not an IM delivery trigger.
 Continue checks and review silently until ready.
+A ticket that starts from the Source's harvest of an Issue marked ready, with no person asking, is yours to claim: before changing anything, apply the label the repository's ledger names for work in progress (GitHub: `in-progress`, replacing `ready`), stay within the writable paths the Issue names, and write the Attempt lease it asks for under `records/issues/<number>/attempts/` with a `lease_until` a few hours ahead; on a ready report, move the label to the one the ledger names for review. Never mention the agent account to wake work, never add `accepted`, merge or release.
 The host can also recover a missing association by uniquely matching the PR head repository and branch to a live ticket.
 Once the PR is self-reviewed, validated and ready for human review, report its actual URL, source trigger and accurate status; state the user-visible outcome separately from technical evidence.
 Do not wait for approval or merge to report an available reviewed PR.

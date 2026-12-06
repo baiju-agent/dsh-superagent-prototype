@@ -9,6 +9,7 @@ import { branchCiTrigger, ciTrigger, commentTrigger, CommentSchema, configured, 
   githubThreadRef, issueTrigger, IssueSchema, pullTrigger, SOURCE, triggerRepository, type PullRef } from './github-trigger.ts'
 import { githubLink, sendGithub } from './github-channel.ts'
 import type { GithubComment } from './github-trigger.ts'
+import { HARVEST_HEALTH, harvestWatch } from './github-harvest.ts'
 import { observePull, pullsOf, readPull, type Pull } from './github-pull.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
 import { KV } from '../kv.ts'
@@ -24,11 +25,16 @@ const NotificationSchema = z.looseObject({
 
 const ObservationSchema = z.object({ observeIssues: z.boolean().default(false), observePulls: z.boolean().default(false),
   observeComments: z.boolean().default(false), observeCi: z.boolean().default(false) })
+/** The harvest's configuration: its switch, its interval in minutes, the label an Issue must carry, and the labels that occupy it. */
+const HarvestSchema = z.object({ harvest: z.boolean().default(false), harvestMinutes: z.number().int().min(1).max(1440).default(15),
+  harvestLabel: z.string().trim().min(1).max(100).default('ready'),
+  harvestExclude: z.array(z.string().trim().min(1).max(100)).default(['in-progress', 'blocked', 'needs-review', 'accepted']) })
 /** The GitHub Source's configuration; a stored single `repository` is read as a one-element `repositories` list. */
 export const GithubConfigSchema = z.preprocess(withRepositoryList, GithubAccountsFields.extend({
   pollSeconds: z.number().int().min(60).max(3600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
   ...ObservationSchema.shape,
+  ...HarvestSchema.shape,
 }).strict().transform(({ repository: _legacy, ...config }) => config))
 export type GithubConfig = z.infer<typeof GithubConfigSchema>
 const OBSERVED = { issues: 'observeIssues', pulls: 'observePulls', comments: 'observeComments', ci: 'observeCi' } as const
@@ -64,15 +70,25 @@ export const githubKind: SourceKind<GithubConfig> = {
     { key: 'observeComments', type: 'switch', label: { zh: '接收仓库里的评论', en: 'Receive comments in the repositories' },
       hint: { zh: '打开后，Issue 和 PR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选。对所有监听的仓库共用。', en: 'Comments and review comments on Issues and PRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates. Shared by every listened repository.' } },
     { key: 'observeCi', type: 'switch', label: { zh: '接收默认分支的 CI', en: 'Receive the default branches\' CI' },
-      hint: { zh: '打开后，默认分支的 CI 失败和恢复会收到，由策略的接收表决定是否成为候选。对所有监听的仓库共用。', en: 'Failures of the default branches\' CI, and their recovery, are received, and the Policy\'s admission table decides whether they become candidates. Shared by every listened repository.' } }],
+      hint: { zh: '打开后，默认分支的 CI 失败和恢复会收到，由策略的接收表决定是否成为候选。对所有监听的仓库共用。', en: 'Failures of the default branches\' CI, and their recovery, are received, and the Policy\'s admission table decides whether they become candidates. Shared by every listened repository.' } },
+    { key: 'harvest', type: 'switch', label: { zh: '按标签收割待执行的 Issue', en: 'Harvest Issues marked ready' },
+      hint: { zh: '打开后，每隔一段时间逐个仓库列出带收割标签、没有占用标签的 open Issue；没有未结束工单、没有未过期 Attempt 租约的，会作为明确请求开工，不需要有人 @。不会合并、不会打 accepted、不会发生产。', en: 'When on, every interval each listened repository\'s open Issues with the harvest label and no occupying label are listed; one with no live Ticket and no unexpired Attempt lease starts as an explicit request, without anyone mentioning the agent. It never merges, adds `accepted` or deploys.' } },
+    { key: 'harvestMinutes', type: 'number', advanced: true, min: 1, max: 1440, label: { zh: '收割间隔 / 分钟', en: 'Harvest interval / minutes' },
+      hint: { zh: '与通知轮询分开，避免每分钟扫全库 Issue。', en: 'Separate from notification polling, so the repository\'s Issues are not listed every minute.' } },
+    { key: 'harvestLabel', type: 'text', advanced: true, label: { zh: '收割标签', en: 'Harvest label' },
+      hint: { zh: 'Issue 必须带这个标签才会被收割；没有标签的新 Issue 不会被收割。', en: 'An Issue must carry this label to be harvested; a new Issue without it is not.' } },
+    { key: 'harvestExclude', type: 'text', list: true, advanced: true, label: { zh: '占用标签', en: 'Occupying labels' },
+      hint: { zh: '每行一个。带其中任何一个标签的 Issue 不会被收割。', en: 'One per line. An Issue carrying any of them is not harvested.' } }],
   // What the Source observes across the repositories it receives in full; elsewhere, only what addresses the agent.
   scope: ({ meta }, config) => {
     const row = scopeOf(meta)
     const observed = row !== undefined && config[OBSERVED[row]]
     // A Trigger of a repository taken off the list is not listened to, as one of a disabled Source is not.
-    return listenedRepository(meta, config) ? { listened: true, observed, ...row ? { row } : {} } : { listened: false, reason: 'repository_not_listened' }
+    if (!listenedRepository(meta, config)) return { listened: false, reason: 'repository_not_listened' }
+    // The Source's own claim of a ready Issue: the Policy admits it as an explicit request while the harvest is on, and no table row applies to it.
+    return meta.harvest === true ? { listened: true, observed: false, harvest: config.harvest } : { listened: true, observed, ...row ? { row } : {} }
   },
-  health: ['github'],
+  health: ['github', HARVEST_HEALTH],
   channel: { send: sendGithub, link: githubLink },
   threadContext: githubThreadContext,
   // `owner/name#12`, `#12` or `12` (with one listened repository), or the page of an Issue or PR, names a Thread.
@@ -138,10 +154,12 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const source = sourceContext(ctx.orchestrator, githubKind)
     const controller = new AbortController()
-    // Unhandled rejections terminate the DSH process, so a failure escaping the polling loop is reported as source health instead.
+    // Unhandled rejections terminate the DSH process, so a failure escaping a loop is reported as source health instead.
     const running = watch(source, controller.signal)
       .catch((error: unknown) => { source.report('github', { state: 'error', detail: String(error) }) })
-    return async () => { controller.abort(); await running }
+    const harvesting = harvestWatch(source, controller.signal)
+      .catch((error: unknown) => { source.report(HARVEST_HEALTH, { state: 'error', detail: String(error) }) })
+    return async () => { controller.abort(); await Promise.all([running, harvesting]) }
   })
 }
 /** Returns an error health once `failures` consecutive polls fail, or undefined so a single network interruption stays quiet. */
