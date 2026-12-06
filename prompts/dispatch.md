@@ -46,7 +46,7 @@ Each ticket gets its own directory, prepared as the execution environment sectio
 An accept is idempotent by trigger ID.
 An accept or attach takes an optional routing note of at most 30 words, counted with Chinese word segmentation for mixed text.
 Use it only for routing background or explicit human constraints, not implementation instructions.
-A request that did not come from GitHub names no repository by itself: to accept one, name the listened repository and the Issue or pull request it concerns in the accept's repository field (owner/name#number); without it the accept is refused, and no repository is assumed for the ticket.
+A request from another Source names no repository: to accept it, name the listened repository and its Issue as its repository (owner/name#number), or the accept is refused.
 The host always includes the original trigger reference independently of the note.
 Use the actual source trigger ID, not your own rewrite or a worker summary.
 An idle ticket is not a completed one: consult the concise report or use orchestrator_ticket_request_status for a missing report; it asks only a worker that ended its turn without a report, and wakes no other ticket.
