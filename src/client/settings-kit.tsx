@@ -237,6 +237,21 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     </li>)}</ul>}
   </div>
 }
+/** Splits the text of a list field into its entries: one per line, blank lines dropped, each trimmed. */
+export const listEntries = (text: string): string[] => text.split('\n').map(line => line.trim()).filter(Boolean)
+/** Edits a `string[]` field with one entry per line; the text being typed is kept until the saved value changes elsewhere. */
+function ListField({ label, hint, note, value, onChange }: { label: string; hint?: string | undefined; note?: ReactNode; value: unknown; onChange: (next: unknown) => void }) {
+  const entries = Array.isArray(value) ? value as string[] : []
+  const [text, setText] = useState(() => entries.join('\n'))
+  const [focused, setFocused] = useState(false)
+  // After a save, a reload or a discard, the text follows the value; while typing, the value follows the text.
+  useEffect(() => { if (!focused && listEntries(text).join('\n') !== entries.join('\n')) setText(entries.join('\n')) }, [entries, focused, text])
+  return <Field label={label} hint={hint} note={note}>
+    <textarea className="dt-textarea" rows={Math.max(2, Math.min(8, text.split('\n').length))} spellCheck={false} value={text}
+      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      onChange={event => { setText(event.target.value); onChange(listEntries(event.target.value)) }} />
+  </Field>
+}
 export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels }: {
   field: FieldSpec; value: unknown; saved: unknown; fact: Localized | string | undefined; onChange: (next: unknown) => void
   labels: Record<string, string>
@@ -254,7 +269,8 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
       <Input type="number" min={field.min} max={field.max} required value={String(value ?? '')}
         onChange={event => onChange(event.target.value === '' ? '' : Number(event.target.value))} />
     </Field>
-    case 'text': return <Field label={label} hint={hint} note={localized(t, fact)}>
+    case 'text': return field.list ? <ListField label={label} hint={hint} note={localized(t, fact)} value={value} onChange={onChange} />
+      : <Field label={label} hint={hint} note={localized(t, fact)}>
       {field.choose && Object.keys(labels).length
         ? <select className="dt-select" value={String(value ?? '')} onChange={event => onChange(event.target.value)}>
           <option value="">{localized(t, field.choose)}</option>

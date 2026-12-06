@@ -25,7 +25,7 @@ describe('Source registry', () => {
     const sources = new SourceRegistry(() => settings)
     sources.register(probe); sources.register(githubKind)
     expect(sources.instances()).toEqual([
-      { id: 'github', kind: 'github', enabled: true, config: { repository: '', cli: '', pollSeconds: 60, failuresBeforeError: 3,
+      { id: 'github', kind: 'github', enabled: true, config: { repositories: [], cli: '', pollSeconds: 60, failuresBeforeError: 3,
         observeIssues: false, observePulls: false, observeComments: false, observeCi: false }, installed: true },
       { id: 'probe', kind: 'probe', enabled: false, config: { interval: 9 }, installed: true },
       { id: 'retired', kind: 'retired', enabled: true, config: { x: 1 }, installed: false },
@@ -108,12 +108,17 @@ describe('Source registry', () => {
     expect(sources.repliesTo({ ...reply, source: 'github' })).toBeUndefined()
   })
   it('finds what a search query names in each kind\'s terms', () => {
-    const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+    const settings = SettingsSchema.parse({ sources: { github: { enabled: true, config: { repositories: ['acme/widgets'] } } } })
+    const sources = new SourceRegistry(() => settings)
     sources.register(feishuKind); sources.register(githubKind)
-    expect(sources.find('#12')).toEqual({ threads: ['github:12'], terms: [] })
-    expect(sources.find('https://github.com/acme/widgets/pull/7#issuecomment-3')).toEqual({ threads: ['github:7'], terms: [] })
+    expect(sources.find('#12')).toEqual({ threads: ['github:acme/widgets#12'], terms: [] })
+    expect(sources.find('https://github.com/acme/widgets/pull/7#issuecomment-3')).toEqual({ threads: ['github:acme/widgets#7'], terms: [] })
     expect(sources.find('see om_abc and om_abc, om_def')).toEqual({ threads: [], terms: ['om_abc', 'om_def'] })
     expect(sources.find('login fails')).toEqual({ threads: [], terms: [] })
+    // A bare number names no Thread while several repositories are listened to.
+    const several = SettingsSchema.parse({ sources: { github: { enabled: true, config: { repositories: ['acme/widgets', 'acme/gadgets'] } } } })
+    expect(sources.find('#12', several)).toEqual({ threads: [], terms: [] })
+    expect(sources.find('acme/gadgets#12', several)).toEqual({ threads: ['github:acme/gadgets#12'], terms: [] })
     expect(feishuKind.policy!.unnamed).toEqual({ person: { zh: '飞书用户', en: 'Feishu user' }, bot: { zh: '飞书机器人', en: 'Feishu bot' } })
   })
   it('refuses a second registration of one kind and forgets a kind after its disposer runs', () => {

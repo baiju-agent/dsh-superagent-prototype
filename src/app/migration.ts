@@ -1,6 +1,6 @@
 /**
- * Migrates a schema 10 database to schema 11 in a single transaction so runtime readers never convert legacy shapes.
- * Databases older than schema 10 are rejected: this version cannot migrate them.
+ * Migrates a schema 10 database to schema 11, and a schema 10 or 11 database to 12 (`migrateTo12`), each in a single transaction so
+ * runtime readers never convert legacy shapes. Databases older than schema 10 are rejected: this version cannot migrate them.
  */
 import { basename } from 'node:path'
 import { z } from 'zod'
@@ -8,6 +8,7 @@ import { isoTime, said, type AcceptMode, type AdmissionCell, type ChannelRef, ty
   type Reason, type Thread, type Ticket, type TicketInput, type TriggerDisposition } from '../core/index.ts'
 import { feishuChatLink } from '../sources/feishu-channel.ts'
 import { POLL_HORIZON_MS } from '../sources/poll.ts'
+import type { Retry } from '../sources/github.ts'
 import { SettingsSchema, policyVersion, type SettingsOrigin } from '../policy.ts'
 import { autoMergeThreshold, teamDefaults } from './context.ts'
 import { PromptConfigSchema, type PromptConfig, type PromptVersion } from './prompts.ts'
@@ -17,7 +18,7 @@ import type { SettingsVersion, Store } from './store.ts'
 import { Versions } from './versions.ts'
 import { KV, type Key } from '../kv.ts'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 /** The oldest database schema version this build can open and migrate directly. */
 export const OLDEST_SCHEMA = 10
 /** Returns an error message explaining why `version` cannot be opened: older schemas need a new state directory. */
@@ -575,13 +576,14 @@ function feishuThreadLinks(store: Store): void {
 function issueSourceRecords(store: Store): void {
   store.db.exec(`UPDATE trigger SET value = json_set(value, '$.source', 'github') WHERE value ->> '$.source' = 'github-issue'`)
   const pending = store.get('github-issue-pending' as Key<Record<string, { number: number; at: string }>>) ?? {}
-  const retries = { ...store.get(KV.github.retries) }
+  // Keys by bare Issue number, as schema 11 kept them; the schema 12 migration then adds the repository.
+  const retries: Record<string, Record<string, unknown>> = { ...store.get(KV.github.retries) as unknown as Record<string, Record<string, unknown>> }
   for (const { number, at } of Object.values(pending)) {
     if (!(Date.now() - Date.parse(at) < POLL_HORIZON_MS)) continue
     const retry = retries[number]
-    retries[number] = { ...retry, since: retry && retry.since < at ? retry.since : at, pr: retry?.pr ?? false }
+    retries[number] = { ...retry, since: retry && String(retry.since) < at ? retry.since : at, pr: retry?.pr ?? false }
   }
-  if (Object.keys(retries).length) store.set(KV.github.retries, retries)
+  if (Object.keys(retries).length) store.set(KV.github.retries, retries as unknown as Record<string, Retry>)
   const kept = ['github-issue-pending', 'github-issues-since', 'github-issues-started-at', ...store.keys('github-issue-eligibility:')]
   for (const name of kept) store.delete(name)
 }
@@ -589,7 +591,7 @@ function issueSourceRecords(store: Store): void {
 function githubCursors(store: Store): void {
   for (const name of [...store.keys('github-thread:'), ...store.keys('thread-since:github:')]) {
     const at = store.get<string>(name as Key<string>)
-    const cursor = KV.github.cursor(Number(name.slice(name.lastIndexOf(':') + 1)))
+    const cursor = `github-cursor:${name.slice(name.lastIndexOf(':') + 1)}` as Key<string>
     const current = store.get(cursor)
     if (at && !(current && current >= at)) store.set(cursor, at)
     store.delete(name)
@@ -613,4 +615,67 @@ function assessmentTriggers(store: Store): void {
     store.db.prepare(`INSERT INTO effect (kind, key, value, seq, due, since) VALUES ('assessment', ?, ?, ?, ?, ?) ON CONFLICT(kind, key) DO NOTHING`)
       .run(evaluation.id, JSON.stringify({ triggerId: evaluation.triggerIds[0] }), ++seq, Date.now(), new Date().toISOString())
   }
+}
+
+/**
+ * The one repository the GitHub Source listened to before schema 12 kept repositories in a list: the latest settings'
+ * `repository`, else the first of `repositories`. Undefined when none was configured, which leaves nothing to attribute.
+ */
+function listenedRepository(store: Store): string | undefined {
+  const config = store.settings().sources.github?.config as { repository?: unknown; repositories?: unknown } | undefined
+  const first = Array.isArray(config?.repositories) ? config.repositories[0] : undefined
+  return typeof config?.repository === 'string' && config.repository ? config.repository : typeof first === 'string' ? first : undefined
+}
+/**
+ * Moves every GitHub Thread, Trigger, Channel, Ticket follow, Decision, reply and read cursor from the Thread key
+ * `github:<number>` of the single listened repository to `github:<owner/name>#<number>`, and marks each with its
+ * repository. Repository-wide stream and CI cursors are dropped: the next poll establishes their baselines again.
+ */
+export function migrateTo12(store: Store): void {
+  const repository = listenedRepository(store)
+  if (!repository) return
+  const withRepository = (id: string): string => /^[1-9]\d*$/.test(id) ? `${repository}#${id}` : id.startsWith('ci:') ? `${repository}#${id}` : id
+  const keyOf = (key: string): string => key.startsWith('github:') ? `github:${withRepository(key.slice('github:'.length))}` : key
+  const ref = (thread: { source: string; id: string }) => thread.source === 'github' ? { ...thread, id: withRepository(thread.id) } : thread
+  const address = (channel: ChannelRef): ChannelRef => channel.source === 'github'
+    ? { ...channel, thread: keyOf(channel.thread), address: { repository, ...channel.address } } : channel
+  for (const thread of store.threads.list()) {
+    if (thread.ref.source !== 'github') continue
+    store.threads.save({ ...thread, key: keyOf(thread.key), ref: ref(thread.ref), correlated: thread.correlated.map(keyOf) })
+    if (thread.key !== keyOf(thread.key)) store.db.prepare('DELETE FROM thread WHERE key = ?').run(thread.key)
+  }
+  for (const row of store.db.prepare('SELECT id FROM trigger').all()) {
+    const trigger = store.triggers.get(String(row.id))!
+    if (trigger.source !== 'github' && !trigger.threads.some(ref => ref.source === 'github')) continue
+    store.triggers.save({ ...trigger, threads: trigger.threads.map(ref), meta: { repository, ...trigger.meta },
+      ...trigger.channel ? { channel: address(trigger.channel) } : {} })
+  }
+  for (const row of store.db.prepare('SELECT id FROM ticket').all()) {
+    const ticket = store.tickets.get(String(row.id))!
+    const follows = ticket.follows?.map(follow => ({ ...follow, thread: keyOf(follow.thread) }))
+    const channels = ticket.channels.map(address)
+    if (JSON.stringify(follows) !== JSON.stringify(ticket.follows) || JSON.stringify(channels) !== JSON.stringify(ticket.channels)) {
+      store.tickets.save({ ...ticket, channels, ...follows ? { follows } : {} })
+    }
+  }
+  for (const decision of store.db.prepare("SELECT id FROM decision WHERE thread LIKE 'github:%'").all()) {
+    const stored = store.decisions.get(String(decision.id))!
+    store.decisions.save({ ...stored, threadKey: keyOf(stored.threadKey) })
+  }
+  for (const row of store.db.prepare("SELECT id, value FROM outbox WHERE value ->> '$.channel.source' = 'github'").all()) {
+    const message = JSON.parse(String(row.value)) as { channel: ChannelRef }
+    store.db.prepare('UPDATE outbox SET value = ? WHERE id = ?').run(JSON.stringify({ ...message, channel: address(message.channel) }), String(row.id))
+  }
+  const retries = store.get(KV.github.retries) ?? {}
+  const routed: Record<string, Retry> = {}
+  for (const [number, retry] of Object.entries(retries)) routed[withRepository(number)] = { ...retry, repository }
+  if (Object.keys(routed).length) store.set(KV.github.retries, routed)
+  for (const name of store.keys('github-cursor:')) {
+    const number = name.slice('github-cursor:'.length)
+    if (!/^[1-9]\d*$/.test(number)) continue
+    const cursor = KV.github.cursor(repository, Number(number))
+    if (store.get(cursor) === undefined) store.set(cursor, store.get(name as Key<string>))
+    store.delete(name)
+  }
+  for (const name of [...store.keys('github-stream:'), ...store.keys('github-branch-ci'), ...store.keys('github-branch-ci:'), ...store.keys('github-ci:')]) store.delete(name)
 }

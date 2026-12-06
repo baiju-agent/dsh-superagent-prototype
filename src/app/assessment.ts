@@ -6,7 +6,8 @@ import { reasonText, threadKey, type Assessor, type AssessmentOutcome, type Cand
 import { AdmissionDirectionSchema, RuleAssessmentSchema, assessmentOutcome, directionAllowed, type Settings } from '../policy.ts'
 import { checkedImText } from '../infra/text.ts'
 import type { Commands } from '../infra/commands.ts'
-import type { Deployment } from '../deployment.ts'
+import { sameName } from '../infra/text.ts'
+import { GithubAccountsSchema, type Deployment } from '../deployment.ts'
 import { admissionContext } from '../sources/admission-context.ts'
 import { readRepositoryPath } from '../sources/github-read.ts'
 import type { TriggerContext } from '../sources/kind.ts'
@@ -29,12 +30,33 @@ export const AssessmentSchema = z.object({
   scope: z.string().max(1500),
   intent_evidence: z.string().trim().min(1).max(700).nullish().describe('For acceptance: the quotes that establish the three facts.'),
   acknowledgement: AcknowledgementSchema.nullish().describe('For acceptance: one sentence in the source language, posted as a reply to the trigger; omit only when a matched rule asks for silence.'),
+  repository: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d*$/).nullish()
+    .describe('For acceptance of a request that did not come from GitHub: the listened repository and the Issue or PR it concerns, as owner/name#number. A GitHub request needs none: its own Issue or PR names them.'),
   reason: z.string().min(1).max(500),
 }).strict().refine(value => value.decision !== 'accept' || !directionAllowed(value.direction) || !value.rule_assessments.some(rule => rule.matched)
   || !!value.worktree_name, { message: 'Accepted work requires a short English worktree_name', path: ['worktree_name'] })
 
+/** The repositories the GitHub Source listens to, as its stored settings name them (an earlier single `repository` among them). */
+export function listenedRepositories(settings: Settings): string[] {
+  return GithubAccountsSchema.parse(settings.sources.github?.config ?? {}).repositories
+}
+export interface AcceptedRepository { repository: string; issue: number }
+/**
+ * The repository and Issue an accepted ticket is for when its request did not come from GitHub, which names neither by
+ * itself: the listened repository the main Session named, as `owner/name#number`. A GitHub request names its own, so it names none.
+ * @throws when a request from another Source names no listened repository and Issue.
+ */
+export function acceptedRepository(trigger: Pick<Trigger, 'source'>, accept: { repository?: string | null }, repositories: readonly string[]): AcceptedRepository | undefined {
+  if (trigger.source === 'github') return undefined
+  const named = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/.exec(accept.repository?.trim() ?? '')
+  if (!named) throw new Error('The request did not come from GitHub: name the listened repository and the Issue it concerns (repository, owner/name#number)')
+  const repository = repositories.find(item => sameName(item, named[1]!))
+  if (!repository) throw new Error(`${named[1]} is not a listened repository; name one of: ${repositories.join(', ')}`)
+  return { repository, issue: Number(named[2]) }
+}
 /** Character limits in the initial thread window: for the trigger itself, its two nearest neighbours, other window messages, and stub previews. */
 const TRIGGER_CHARS = 4000, NEAR_CHARS = 1200, WINDOW_CHARS = 400, STUB_CHARS = 50
+const REPOSITORY = '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 const FINISHED = 'This assessment has finished: it was decided, timed out or restarted'
 const EXPLICIT = 'This is an explicit request, which is routed instead of assessed: use orchestrator_route with its trigger_id and kind accept, attach, stop or ignore'
 type AssessmentContext = Awaited<ReturnType<typeof admissionContext>>
@@ -263,7 +285,9 @@ export class MasterAssessor implements Assessor {
         body = JSON.stringify({ images: references, next_read: next, ...result.body })
       }
       else {
-        body = await readRepositoryPath(commands, read.path!, read.resource === 'directory' ? 'directory' : 'file')
+        // A path may name its repository first (`owner/name/<path>`); without one, the single configured repository is read.
+        const named = new RegExp(`^(${REPOSITORY})/(.+)$`).exec(read.path!)
+        body = await readRepositoryPath(named ? commands.in(named[1]!) : commands, named ? named[2]! : read.path!, read.resource === 'directory' ? 'directory' : 'file')
       }
       snapshots.set(cacheKey, body)
       return textPage(read.resource, body, read.offset, 4000)
@@ -274,7 +298,8 @@ export class MasterAssessor implements Assessor {
     signal?.throwIfAborted()
     let outcome: AssessmentOutcome = assessmentOutcome(result, this.host.settings(), candidate.strength)
     if (outcome.kind === 'accept' && outcome.acknowledgement) outcome = { ...outcome, acknowledgement: checkedImText(outcome.acknowledgement) }
-    const decision = this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
+    const named = outcome.kind === 'accept' ? acceptedRepository(candidate.triggers.find(item => item.id === triggerId)!, result, listenedRepositories(this.host.settings())) : undefined
+    const decision = this.host.engine.decide(triggerId, { ...outcome, ...named ? { repository: named.repository, issue: named.issue } : {}, evalId: candidate.evalId })
     return { state: decision.kind, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}), reason: reasonText(decision.reason) }
   }
   /** Aborts any in-flight thread context or repository read commands when the runtime stops. */
