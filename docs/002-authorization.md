@@ -47,7 +47,7 @@ Human messages that reach no Ticket, including Threads whose Tickets were stoppe
 
 | Strength | Cases |
 | --- | --- |
-| explicit | A person on the list addresses the agent, or follows up on a Thread that already has a Ticket; a cell of the admission table set to explicit request |
+| explicit | A person on the list addresses the agent, or follows up on a Thread that already has a Ticket; a cell of the admission table set to explicit request; a Source's harvest of work its repository marks ready (`via: harvest`), which no person asks for and which no accept mode, sender list or table cell limits |
 | inferred | A person not on the list follows up on a Thread with a Ticket, unless their cell of the admission table is explicit; a cell of the admission table set to inferred candidate; a message of a bot on the Source's bot list that addresses the agent or arrives where the Source receives every message |
 | not admitted | Any other bot's message, everything the admission table ignores, and every inferred case while the accept mode is `off` |
 
@@ -133,6 +133,7 @@ Only three operations change a Mandate: accept creates it, a person's stop withd
 The Source must still listen to the original Thread. The remaining checks depend on the Mandate's basis:
 
 - An explicit follow-up Mandate passes.
+- A harvest Mandate requires the Source to still listen and its harvest to be on.
 - An inferred Mandate needs `auto` mode and its matched rules still enabled.
 - A Mandate admitted by a table cell must still receive at least its original strength under today's table and sender membership. Removing a sender from the list can therefore revoke a Mandate accepted through the listed-sender cell.
 - A bot's Mandate requires that bot to remain on the Source's bot list. Inferred table and bot Mandates also need `auto` mode and enabled matched rules.

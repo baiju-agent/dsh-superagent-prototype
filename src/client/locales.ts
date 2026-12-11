@@ -44,6 +44,7 @@ const TEXT = {
   'health.notice': ['给主 Session 的通知', 'Notices to the main Session'],
   'health.reply': ['发往渠道的消息', 'Messages to Channels'],
   'health.worker': ['执行器事件处理', 'Executor event handling'],
+  'health.github-harvest': ['按标签收割', 'Label harvest'],
   'health.evals': ['未完成的评估', 'Unavailable Evals'],
   none: ['暂无。', 'None.'],
   openSession: ['打开 Session', 'Open Session'],
@@ -543,8 +544,8 @@ const TEXT = {
   deploymentIntro: ['这台机器上的 dsh-superagent 设置，存放在 DSH 配置文件的 dsh-superagent 条目里；保存后立即生效，不会重启 dsh-superagent。', 'dsh-superagent\'s settings on this machine, kept in the dsh-superagent entry of the DSH configuration; a saved change applies at once, without restarting dsh-superagent.'],
   deploymentUnavailable: ['dsh-superagent 启动完成后才能修改这些值。', 'These values can be changed once dsh-superagent has started.'],
   deploymentDerived: ['仓库与账号', 'Repository and accounts'],
-  deploymentDerivedHint: ['由来源设置里的仓库和 CLI 得出。', 'Derived from the repository and the CLIs in the Source settings.'],
-  deploymentRepository: ['仓库', 'Repository'],
+  deploymentDerivedHint: ['由来源设置里的仓库列表和 CLI 得出。', 'Derived from the repository list and the CLIs in the Source settings.'],
+  deploymentRepository: ['仓库', 'Repositories'],
   deploymentAgent: ['智能体账号', 'Agent account'],
   deploymentFeishu: ['飞书机器人', 'Feishu bot'],
   deploymentFeishuNone: ['未设置', 'Not set'],
@@ -746,6 +747,8 @@ const TEXT = {
   'healthCode.feishuCliUnset': ['来源已打开，还没有设置机器人的 lark-cli', HEALTH_TEXT.feishuCliUnset],
   'healthCode.feishuBotMissing': ['等待飞书机器人', HEALTH_TEXT.feishuBotMissing],
   'healthCode.pollFailures': ['连续 {count} 次轮询失败，最近一次：{error}', HEALTH_TEXT.pollFailures],
+  'healthCode.harvestOff': ['按标签收割已关闭', HEALTH_TEXT.harvestOff],
+  'healthCode.harvestFailures': ['连续 {count} 次收割失败，最近一次：{error}', HEALTH_TEXT.harvestFailures],
 } as const satisfies Record<string, readonly [string, string]>
 export type DshSuperagentKey = keyof typeof TEXT
 const language = (index: 0 | 1) => Object.fromEntries(Object.entries(TEXT).map(([key, pair]) => [key, pair[index]])) as Record<DshSuperagentKey, string>

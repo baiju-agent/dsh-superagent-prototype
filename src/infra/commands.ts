@@ -4,6 +4,7 @@ import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { Deployment } from '../deployment.ts'
+import { sameName } from './text.ts'
 
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
@@ -54,17 +55,28 @@ function membership(error: unknown): unknown {
 }
 /**
  * Executes gh, lark-cli, and git subprocesses with deployment account credentials, timeouts, and abort signals.
- * Restricts GitHub API calls to the configured repository and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
+ * Restricts GitHub API calls to the configured repositories and translates CLI failures into CliError instances for Sources, MasterAssessor, Outbox, and Settings.
  */
 export class Commands {
   /**
    * @param resolved - returns the resolved deployment setup, or throws while setup is still pending.
    * @param environment - variables overriding `process.env` for every command (such as isolated git settings).
    */
-  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal) {}
+  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal,
+    /** The repository `in()` limited this view to; undefined uses the one configured repository, if there is exactly one. */
+    private readonly bound?: string) {}
   get deployment(): Deployment { return this.resolved() }
-  get repository(): string { return this.deployment.repository }
-  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal])) : this }
+  /** The repositories GitHub calls of this view go to: one, when `in()` named it or exactly one is configured. */
+  get repository(): string | undefined {
+    const configured = this.deployment.repositories
+    return configured.find(name => sameName(name, this.bound ?? '')) ?? (this.bound === undefined && configured.length === 1 ? configured[0] : undefined)
+  }
+  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.bound) : this }
+  /** A view whose GitHub calls go to `repository` (as `owner/name`), which must be one of the configured repositories. */
+  in(repository: string): Commands {
+    // A view already bound to the repository, or the one configured, stays as it is.
+    return sameName(repository, this.repository ?? '') ? this : new Commands(this.resolved, this.environment, this.signal, repository)
+  }
   async run(program: string, args: string[], cwd?: string): Promise<string> {
     try {
       const { stdout } = await exec(program, args, { cwd, signal: this.signal, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
@@ -72,10 +84,10 @@ export class Commands {
       return stdout
     } catch (error) { throw commandError(error, program) }
   }
-  /** Runs the agent's GitHub CLI and parses its JSON output; callers should prefer `api`, which is restricted to the configured repository and validates output. */
+  /** Runs the agent's GitHub CLI and parses its JSON output; callers should prefer `api`, which is restricted to the configured repositories and validates output. */
   async gh<T>(args: string[]): Promise<T> { return JSON.parse(await this.run(this.deployment.github.cli, args)) as T }
   /**
-   * Calls the GitHub API on a path within the configured repository, validating JSON output when a schema is provided
+   * Calls the GitHub API on a path within the configured repository (the one `in()` named, or the only configured one), validating JSON output when a schema is provided
    * or returning raw CLI output (such as raw files or `--include` headers) when omitted.
    * @throws CliError with GitHub's HTTP status as `code` on failure.
    */
@@ -93,8 +105,12 @@ export class Commands {
   }
   private path(path: string): string {
     const outside = /^\/|^[a-z]+:|(^|\/)\.\.?(\/|\?|$)/i.test(path)
-    if (outside) throw new Error('GitHub calls are restricted to the configured repository')
-    return path ? `repos/${this.repository}/${path}` : `repos/${this.repository}`
+    const repository = this.repository
+    if (outside || !repository) {
+      throw new Error(this.bound && !outside ? `GitHub calls are restricted to the configured repositories; ${this.bound} is not among them`
+        : 'GitHub calls are restricted to the configured repositories; name one with Commands.in(repository)')
+    }
+    return path ? `repos/${repository}/${path}` : `repos/${repository}`
   }
   /**
    * Runs the Feishu bot's `lark-cli` and returns the JSON `data` payload.

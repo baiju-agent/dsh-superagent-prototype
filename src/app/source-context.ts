@@ -24,6 +24,8 @@ export interface SourceContextDeps {
   readonly feishuProblem?: SetupProblem | undefined
   /** Hands a Trigger to the Engine and schedules the pass that assesses it. */
   receive(trigger: Trigger): ReceiveResult | Promise<ReceiveResult>
+  /** The Executor's load, as `GET state` reports it; undefined before the Executor exists, and in hosts without one. */
+  load?(): { running: number; queued: number; maxWorkers: number } | undefined
 }
 
 /**
@@ -44,11 +46,12 @@ export function sourceContextOf(deps: SourceContextDeps, kind: { kind: string; h
       return instance?.enabled ? instance.config : undefined
     },
     receive: trigger => deps.receive(trigger),
+    load: () => deps.load?.(),
     atomic: work => store.atomic(work),
     state: {
       get: name => store.get(name),
       set: (name, value) => { if (value === undefined) store.delete(name); else store.set(name, value) },
-      keys: prefix => store.keys(prefix),
+      keys: prefix => store.keys(typeof prefix === 'string' ? prefix : prefix.prefix),
     },
     threads: {
       get: key => store.threads.get(key),

@@ -120,6 +120,11 @@ export type MandateBasis = Received & { sender?: string; rules?: string[] } & (
   | { via: 'listed'; addressed?: 'mention' | 'direct'; observation?: { mode?: AcceptMode }; authority?: string }
   /** A message of a bot on its Source's bot list: an inferred candidate at most, never an explicit request or a stop. */
   | { via: 'bot'; addressed?: 'mention' | 'direct'; observation: { mode: AcceptMode } }
+  /**
+   * The Source's own claim of work its repository marks ready, such as a GitHub Issue labeled `ready`: an explicit request
+   * of no person, valid while the Source listens and its harvest stays on.
+   */
+  | { via: 'harvest' }
 )
 
 /** Immutable authorization produced by an accept decision; execution is bounded by it and it never changes. */
@@ -312,7 +317,13 @@ export interface Ticket {
  * Thread closed; the ticket then ends unless its work has not finished (see `Tickets.unfinished`).
  */
 export interface Follow { thread: string; own: boolean; closed?: { at: string; outcome: 'merged' | 'closed' } }
-export interface Execution { name: string; directory: string; assignment: string }
+export interface Execution {
+  name: string; directory: string; assignment: string
+  /** The repository (`owner/name`) a ticket is for when its request did not come from GitHub; the orchestrator named it at acceptance. */
+  repository?: string
+  /** The Issue or PR of `repository` a ticket from another Source concerns. */
+  issue?: number
+}
 
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended

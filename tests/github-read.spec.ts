@@ -8,7 +8,7 @@ afterEach(() => vi.restoreAllMocks())
 
 it('reads a bounded comment page and exposes the next page reference', async () => {
   const gh = vi.spyOn(commands, 'gh').mockResolvedValue(Array.from({ length: 20 }, (_, id) => ({ id, body: 'comment' })))
-  expect(await readGithub(commands, 'github/issues/123/comments/2')).toMatchObject({ next_resource: 'github/issues/123/comments/3' })
+  expect(await readGithub(commands, 'github/issues/123/comments/2')).toMatchObject({ next_resource: 'github/acme/widgets/issues/123/comments/3' })
   expect(gh).toHaveBeenCalledWith(['api', 'repos/acme/widgets/issues/123/comments?per_page=20&page=2'])
 })
 

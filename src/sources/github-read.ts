@@ -1,9 +1,10 @@
 /** Read-only GitHub repository, conversation, and CI check inspection for assessments and workers. */
 import { z } from 'zod'
 import type { ThreadFact } from '../core/index.ts'
-import { validItems, type Commands, type Tally } from '../infra/commands.ts'
-import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, type GithubComment } from './github-trigger.ts'
+import { validItems, type Tally } from '../infra/commands.ts'
+import { CommentSchema, IssueSchema, isHumanLogin, reviewPlace, triggerRepository, type GithubComment } from './github-trigger.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
+import type { Commands } from '../infra/commands.ts'
 
 const CheckSchema = z.looseObject({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })
 const StatusSchema = z.looseObject({ context: z.string(), state: z.string() })
@@ -95,17 +96,35 @@ function threadMessages(thread: GithubComment[], id: (comment: GithubComment) =>
     : { ...githubMessage(item, item.body ?? '', id(item)), ...first ? { reply_to: id(first) } : {} })
 }
 
+const REPOSITORY = '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+const LEGACY_RESOURCE = /^github\/(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/
+const LEGACY_COMMIT = /^github\/commits\/([0-9a-f]{7,40})\/checks$/
+/**
+ * Names the repository of a `github/…` resource: `github/<owner/name>/…` names it; `github/issues/<n>`, `github/pulls/<n>`
+ * and `github/commits/<sha>/checks` are of `fallback`, which a caller with several repositories must supply.
+ * @throws when the resource names no repository and none is given.
+ */
+export function githubResource(commands: Pick<Commands, 'in'> & { repository?: string | undefined }, resource: string): { commands: Commands; rest: string; repository: string } {
+  const named = !LEGACY_RESOURCE.test(resource) && !LEGACY_COMMIT.test(resource) ? new RegExp(`^github\/(${REPOSITORY})\/(.+)$`).exec(resource) : undefined
+  if (named) return { commands: commands.in(named[1]!), rest: `github/${named[2]}`, repository: commands.in(named[1]!).repository! }
+  if (!LEGACY_RESOURCE.test(resource) && !LEGACY_COMMIT.test(resource)) throw new Error('Use github/<owner/name>/issues/<number>, github/<owner/name>/pulls/<number>, or github/<owner/name>/commits/<sha>/checks')
+  const repository = commands.repository
+  if (!repository) throw new Error('Name the repository of this GitHub resource: github/<owner/name>/issues/<number>')
+  return { commands: commands.in(repository), rest: resource, repository: commands.in(repository).repository! }
+}
 /**
  * Reads an Issue or PR, a page of its comments or reviews, a review thread, or a CI snapshot as model-facing
  * `{ id, from, at, text, reply_to?, path?, line?, url }` messages rather than raw GitHub API records.
+ * The resource names its repository (`github/<owner/name>/issues/<number>`); without one, the caller's single repository is read.
  */
-export async function readGithub(commands: Commands, resource: string): Promise<unknown> {
+export async function readGithub(scoped: Commands, resource: string): Promise<unknown> {
+  const { commands, rest, repository } = githubResource(scoped, resource)
   // A commit's CI, such as the default branch's, which no PR names.
-  const commit = /^github\/commits\/([0-9a-f]{7,40})\/checks$/.exec(resource)
+  const commit = LEGACY_COMMIT.exec(rest)
   if (commit) return pullChecks(commands, commit[1]!)
-  const match = /^github\/(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/.exec(resource)
+  const match = LEGACY_RESOURCE.exec(rest)
   if (!match) {
-    throw new Error('Use github/issues/<number>, github/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/commits/<sha>/checks')
+    throw new Error('Use github/<owner/name>/issues/<number> or github/<owner/name>/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/<owner/name>/commits/<sha>/checks')
   }
   const [, kind, number, section, page = '1'] = match
   if (kind === 'issues' && (section === 'reviews' || section === 'checks' || section === 'thread')) {
@@ -137,7 +156,7 @@ export async function readGithub(commands: Commands, resource: string): Promise<
     ? githubMessage({ ...item, created_at: item.submitted_at ?? item.created_at }, reviewText(item), String(item.id))
     : { ...githubMessage(item, item.body ?? '', String(item.id)), ...item.in_reply_to_id ? { reply_to: String(item.in_reply_to_id) } : {} })
   return { messages, ...tally.skipped ? { skipped: tally.skipped } : {},
-    ...listed.length === 20 ? { next_resource: `github/${kind}/${number}/${section}/${Number(page) + 1}` } : {} }
+    ...listed.length === 20 ? { next_resource: `github/${repository}/${kind}/${number}/${section}/${Number(page) + 1}` } : {} }
 }
 /** Reads one page of an Issue or PR conversation (with the Issue/PR description first on page 1), using comment URLs as message IDs. */
 async function conversationPage(commands: Commands, number: number, page: number) {
@@ -158,7 +177,10 @@ async function conversationPage(commands: Commands, number: number, page: number
  */
 export const githubThreadContext: ThreadContext<unknown> = {
   messageId: trigger => trigger.url ?? '',
-  read: async (commands, trigger, part, cursor) => {
+  read: async (scoped, trigger, part, cursor) => {
+    const repository = triggerRepository(trigger)
+    if (!repository) throw new Error('This GitHub Trigger names no repository')
+    const commands = scoped.in(repository)
     // The default branch's CI has no conversation; its Trigger is its context.
     if (typeof trigger.meta.branch === 'string') {
       const message = { id: trigger.url ?? trigger.id, from: 'CI', at: trigger.at, text: trigger.text, bot: true as const }

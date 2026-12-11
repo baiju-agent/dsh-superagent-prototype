@@ -3,6 +3,9 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/github-read.ts'
+import { ticketRepository } from '../sources/github-pull.ts'
+
+const REPOSITORY = '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 import { feishuReferences, feishuRead } from '../sources/feishu-read.ts'
 import { feishuRef } from '../sources/feishu.ts'
 import { feishuTriggerId } from '../sources/feishu-trigger.ts'
@@ -206,7 +209,14 @@ const ROUTES: readonly Route[] = [
     const commands = read.host.commands.withSignal(read.signal)
     return sourcePage(read, 'feishu', () => feishuRead(commands, ref, read.resource, read.host.feishuPageSize()))
   }],
-  ['github/', read => sourcePage(read, 'github', () => readGithub(read.host.commands.withSignal(read.signal), read.resource))],
+  ['github/', async read => {
+    // A resource without a repository is read in the ticket's repository; the main Session has none when several are listened to.
+    const ticket = read.ticketId ? read.host.store.tickets.get(read.ticketId) : undefined
+    const repository = ticket ? ticketRepository(ticket, read.host.store.triggers.get(ticket.origin.triggerId)) : undefined
+    const scoped = read.host.commands.withSignal(read.signal)
+    const resource = repository && !new RegExp(`^github/${REPOSITORY}/`).test(read.resource) ? read.resource.replace(/^github\//, `github/${repository}/`) : read.resource
+    return sourcePage(read, 'github', () => readGithub(scoped, resource))
+  }],
   ['trigger/', async read => {
     const { host, rest, ticketId, offset, signal } = read
     if (!rest || rest.includes('/')) throw new Error('Unknown context resource')
